@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import type { Device, DevicePatch, DeviceStatus } from '../../shared/api';
-import { DEVICE_ICONS } from '../../shared/icons';
-import DraftInput from '../components/DraftInput.vue';
+import DeviceAvatar from '../components/DeviceAvatar.vue';
+import DeviceSettings from '../components/DeviceSettings.vue';
 import ReceptionStatus from '../components/ReceptionStatus.vue';
 import { handleApiError, invalidateObservations } from '../composables/useObservations';
 import { api } from '../lib/api';
+import { deviceColors } from '../lib/colors';
 import { formatNumber } from '../lib/format';
-import { deviceIcon, icons } from '../lib/icons';
+import { batteryIcon, type IconName, icons } from '../lib/icons';
 import { formatTemperatureRange } from '../lib/range';
-import { isCentral, kindLabel } from '../lib/status';
+import { BATTERY_LOW, kindLabel, temperatureRangeState } from '../lib/status';
 
 const devices = ref<Device[]>([]);
 const loaded = ref(false);
@@ -32,17 +33,39 @@ const byStatus = (status: DeviceStatus) =>
 const pending = computed(() => byStatus('pending'));
 const active = computed(() => byStatus('active'));
 const ignored = computed(() => byStatus('ignored'));
+const colors = computed(() => deviceColors(active.value));
+
+const editingDevice = computed(() => active.value.find((d) => d.id === editing.value));
+const openers = new Map<number, HTMLElement>();
+
+function openSettings(id: number) {
+  error.value = null;
+  editing.value = id;
+}
+// ボタンを押してもフォーカスが移らないブラウザがあるので、自分で戻す
+function closeSettings() {
+  if (editing.value !== null) openers.get(editing.value)?.focus();
+  editing.value = null;
+}
+// 無視すると設定欄ごと消えるので、移した先の見出しへフォーカスを移す
+const ignoredSummary = ref<HTMLElement | null>(null);
+watch(editingDevice, async (device) => {
+  if (device || editing.value === null) return;
+  editing.value = null;
+  await nextTick();
+  ignoredSummary.value?.focus();
+});
 
 async function save(device: Device, patch: DevicePatch) {
   const updated = await api.updateDevice(device.id, patch);
   devices.value = devices.value.map((d) => (d.id === updated.id ? updated : d));
 }
 
+let savedTimer: ReturnType<typeof setTimeout> | undefined;
 function showSaved(id: number) {
   saved.value = id;
-  setTimeout(() => {
-    if (saved.value === id) saved.value = null;
-  }, 2000);
+  clearTimeout(savedTimer);
+  savedTimer = setTimeout(() => (saved.value = null), 2000);
 }
 
 async function update(device: Device, patch: DevicePatch): Promise<boolean> {
@@ -104,326 +127,338 @@ async function updateNumber(
   return update(device, { [key]: number });
 }
 
-const summary = (d: Device) => {
+interface Fact {
+  icon: IconName;
+  text: string;
+  warn?: boolean;
+}
+
+function facts(d: Device): Fact[] {
   const r = d.lastReading;
-  if (!r) return '受信なし';
-  return [
-    r.temperature != null ? `${formatNumber(r.temperature, 1)}℃` : null,
-    r.humidity != null ? `${formatNumber(r.humidity, 0)}%` : null,
-    r.co2 != null ? `CO2 ${formatNumber(r.co2, 0)} ppm` : null,
-    r.battery != null ? `電池 ${r.battery}%` : null,
-  ]
-    .filter(Boolean)
-    .join('・');
-};
+  const range = formatTemperatureRange(d.temperatureMin, d.temperatureMax);
+  const state = temperatureRangeState(r?.temperature, d.temperatureMin, d.temperatureMax);
+  const outside = state === 'below' || state === 'above';
+  const out: (Fact | null)[] = [
+    r ? null : { icon: 'cloud-off', text: '受信なし' },
+    r?.temperature != null ? { icon: 'thermometer', text: `${formatNumber(r.temperature, 1)}℃` } : null,
+    r?.humidity != null ? { icon: 'humidity', text: `${formatNumber(r.humidity, 0)}%` } : null,
+    r?.co2 != null ? { icon: 'co2', text: `CO2 ${formatNumber(r.co2, 0)} ppm` } : null,
+    r?.battery != null
+      ? { icon: batteryIcon(r.battery), text: `電池 ${r.battery}%`, warn: r.battery < BATTERY_LOW }
+      : null,
+    range ? { icon: outside ? 'warning' : 'check-circle', text: `適正 ${range}`, warn: outside } : null,
+  ];
+  return out.filter((fact) => fact !== null);
+}
 </script>
 
 <template>
   <div class="devices">
-    <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="error" class="error-message">{{ error }}</p>
 
-    <section v-if="pending.length" class="group">
-      <h2>承認待ち</h2>
-      <p class="lead">
+    <section v-if="pending.length" class="pending">
+      <h2><component :is="icons['how-to-reg']" />承認待ち</h2>
+      <p class="hint">
         近くにある同じ機種も検出されます。自分のデバイスだけを承認してください。承認するまで観測値は記録されません。
       </p>
-      <article v-for="d in pending" :key="d.id" class="panel row">
-        <span class="avatar"><component :is="deviceIcon(d.icon, isCentral(d.kind))" /></span>
-        <div class="ttl">
+      <article v-for="d in pending" :key="d.id" class="row">
+        <DeviceAvatar :device="d" />
+        <div class="name">
           <h3>{{ d.address }}</h3>
-          <p class="sub">{{ kindLabel(d.kind) }}・{{ summary(d) }}</p>
+          <p class="kind">{{ kindLabel(d.kind) }}</p>
         </div>
-        <ReceptionStatus :last-seen-at="d.lastSeenAt" />
-        <div class="actions">
-          <button type="button" class="btn" @click="update(d, { status: 'ignored' })">無視する</button>
+        <ul class="facts">
+          <li v-for="fact in facts(d)" :key="fact.icon" :class="{ 'warn-value': fact.warn }">
+            <component :is="icons[fact.icon]" />{{ fact.text }}
+          </li>
+        </ul>
+        <ReceptionStatus :last-seen-at="d.lastSeenAt" class="seen" />
+        <div class="decide">
+          <button type="button" class="btn" @click="update(d, { status: 'ignored' })">
+            <component :is="icons.block" />無視する
+          </button>
           <button type="button" class="btn filled" @click="approve(d)"><component :is="icons.check" />承認する</button>
         </div>
       </article>
     </section>
 
-    <section class="group">
-      <h2>デバイス</h2>
-      <p v-if="loaded && active.length === 0" class="lead">承認済みのデバイスはまだありません。</p>
-      <article v-for="(d, index) in active" :key="d.id" class="panel device" :class="{ hidden: d.hidden }">
-        <div class="row">
-          <span class="avatar"><component :is="deviceIcon(d.icon, isCentral(d.kind))" /></span>
-          <div class="ttl">
-            <h3>
-              {{ d.name ?? d.address }}
-              <span v-if="d.assetTag" class="asset-tag">{{ d.assetTag }}</span>
-              <span v-if="d.hidden" class="tag"><component :is="icons['visibility-off']" />非表示</span>
-              <span v-if="saved === d.id" class="tag ok"><component :is="icons.check" />保存しました</span>
-            </h3>
-            <p class="sub">
-              {{ kindLabel(d.kind) }}・{{ summary(d) }}
-              <template v-if="formatTemperatureRange(d.temperatureMin, d.temperatureMax)">
-                ・適正 {{ formatTemperatureRange(d.temperatureMin, d.temperatureMax) }}
-              </template>
-            </p>
-          </div>
-          <ReceptionStatus :last-seen-at="d.lastSeenAt" />
-          <div class="actions">
-            <button type="button" class="icon-btn" aria-label="上へ" :disabled="index === 0" @click="move(d, -1)">
-              <component :is="icons['expand-less']" />
-            </button>
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label="下へ"
-              :disabled="index === active.length - 1"
-              @click="move(d, 1)"
-            >
-              <component :is="icons['expand-more']" />
-            </button>
-            <button
-              type="button"
-              class="btn"
-              :aria-expanded="editing === d.id"
-              @click="editing = editing === d.id ? null : d.id"
-            >
-              {{ editing === d.id ? '閉じる' : '設定' }}
-            </button>
-          </div>
-        </div>
-
-        <div v-if="editing === d.id" class="edit">
-          <div class="grid">
-            <label class="field">
-              名前
-              <DraftInput
-                :id="`name-${d.id}`"
-                type="text"
-                maxlength="64"
-                :value="d.name ?? ''"
-                :placeholder="d.address"
-                :save="(v) => updateText(d, 'name', v)"
-              />
-            </label>
-            <label class="field">
-              管理番号
-              <DraftInput
-                :id="`tag-${d.id}`"
-                type="text"
-                maxlength="32"
-                :value="d.assetTag ?? ''"
-                placeholder="なし"
-                :save="(v) => updateText(d, 'assetTag', v)"
-              />
-            </label>
-            <label class="field">
-              温度の適正範囲 下限（℃）
-              <DraftInput
-                :id="`tmin-${d.id}`"
-                type="number"
-                step="0.1"
-                :value="String(d.temperatureMin ?? '')"
-                placeholder="なし"
-                :save="(v) => updateNumber(d, 'temperatureMin', v)"
-              />
-            </label>
-            <label class="field">
-              温度の適正範囲 上限（℃）
-              <DraftInput
-                :id="`tmax-${d.id}`"
-                type="number"
-                step="0.1"
-                :value="String(d.temperatureMax ?? '')"
-                placeholder="なし"
-                :save="(v) => updateNumber(d, 'temperatureMax', v)"
-              />
-            </label>
-            <label v-if="isCentral(d.kind) || d.lastReading?.pressure != null" class="field">
-              設置場所の標高（m）
-              <DraftInput
-                :id="`alt-${d.id}`"
-                type="number"
-                step="0.1"
-                :value="String(d.altitudeM ?? '')"
-                placeholder="未設定"
-                :save="(v) => updateNumber(d, 'altitudeM', v)"
-              />
-            </label>
-          </div>
-          <p class="hint">適正範囲は、片方だけでも設定できます。空欄にすると範囲なしになります。</p>
-
-          <div class="field">
-            アイコン
-            <div class="icons" role="radiogroup" aria-label="アイコン">
-              <button
-                v-for="name in DEVICE_ICONS"
-                :key="name"
-                type="button"
-                class="icon-choice"
-                role="radio"
-                :aria-checked="(d.icon ?? (isCentral(d.kind) ? 'sensors' : 'thermostat')) === name"
-                :aria-label="name"
-                @click="update(d, { icon: name })"
-              >
-                <component :is="icons[name]" />
-              </button>
-            </div>
-          </div>
-
-          <div class="edit-actions">
-            <button type="button" class="btn" @click="update(d, { hidden: !d.hidden })">
-              <component :is="d.hidden ? icons.visibility : icons['visibility-off']" />
-              {{ d.hidden ? 'ダッシュボードに表示する' : 'ダッシュボードで非表示にする' }}
-            </button>
-            <button type="button" class="btn" @click="update(d, { status: 'ignored' })">記録をやめる（無視）</button>
-          </div>
-          <p class="hint">
-            非表示にしても記録は続きます。無視すると、以後の観測値は記録されません。アドレス {{ d.address }}
+    <section class="active">
+      <h2><component :is="icons.devices" />デバイス</h2>
+      <p v-if="loaded && active.length === 0" class="hint empty">承認済みのデバイスはまだありません。</p>
+      <article v-for="(d, index) in active" :key="d.id" class="row" :class="{ hidden: d.hidden }">
+        <DeviceAvatar :device="d" :color="colors.get(d.id)" />
+        <div class="name">
+          <h3>
+            {{ d.name ?? d.address }}
+            <span v-if="d.assetTag" class="asset-tag">{{ d.assetTag }}</span>
+          </h3>
+          <p class="kind">
+            {{ kindLabel(d.kind) }}
+            <span v-if="d.hidden" class="tag"><component :is="icons['visibility-off']" />非表示</span>
+            <span v-if="saved === d.id" class="tag ok"><component :is="icons.check" />保存しました</span>
           </p>
         </div>
+        <ul class="facts">
+          <li v-for="fact in facts(d)" :key="fact.icon" :class="{ 'warn-value': fact.warn }">
+            <component :is="icons[fact.icon]" />{{ fact.text }}
+          </li>
+        </ul>
+        <ReceptionStatus :last-seen-at="d.lastSeenAt" class="seen" />
+        <div class="order">
+          <button type="button" class="icon-btn" aria-label="上へ" :disabled="index === 0" @click="move(d, -1)">
+            <component :is="icons['expand-less']" />
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label="下へ"
+            :disabled="index === active.length - 1"
+            @click="move(d, 1)"
+          >
+            <component :is="icons['expand-more']" />
+          </button>
+        </div>
+        <button
+          :ref="(el) => void (el && openers.set(d.id, el as HTMLElement))"
+          type="button"
+          class="btn settings"
+          aria-haspopup="dialog"
+          @click="openSettings(d.id)"
+        >
+          <component :is="icons.settings" /><span class="text">設定</span>
+        </button>
       </article>
     </section>
 
-    <section v-if="ignored.length" class="group">
-      <h2>無視しているデバイス</h2>
-      <article v-for="d in ignored" :key="d.id" class="panel row">
-        <span class="avatar"><component :is="deviceIcon(d.icon, isCentral(d.kind))" /></span>
-        <div class="ttl">
+    <details v-if="ignored.length" class="ignored">
+      <summary ref="ignoredSummary">
+        <component :is="icons.block" />無視しているデバイス<span class="count">{{ ignored.length }}</span
+        ><component :is="icons['expand-more']" class="caret" />
+      </summary>
+      <article v-for="d in ignored" :key="d.id" class="row">
+        <DeviceAvatar :device="d" />
+        <div class="name">
           <h3>
-            {{ d.name ?? d.address }}<span v-if="d.assetTag" class="asset-tag">{{ d.assetTag }}</span>
+            {{ d.name ?? d.address }} <span v-if="d.assetTag" class="asset-tag">{{ d.assetTag }}</span>
           </h3>
-          <p class="sub">{{ kindLabel(d.kind) }}・{{ d.address }}</p>
+          <p class="kind">{{ kindLabel(d.kind) }}・{{ d.address }}</p>
         </div>
-        <div class="actions">
-          <button type="button" class="btn" @click="approve(d)">承認に戻す</button>
-        </div>
+        <button type="button" class="btn settings" @click="approve(d)"><component :is="icons.undo" />承認に戻す</button>
       </article>
-    </section>
+    </details>
+
+    <DeviceSettings
+      v-if="editingDevice"
+      :key="editingDevice.id"
+      :device="editingDevice"
+      :color="colors.get(editingDevice.id)"
+      :saved="saved === editingDevice.id"
+      :error="error"
+      :update="update"
+      :save-text="updateText"
+      :save-number="updateNumber"
+      @close="closeSettings"
+    />
   </div>
 </template>
 
 <style scoped>
 .devices {
   display: grid;
-  gap: 28px;
+  gap: 20px;
 }
-.group {
-  display: grid;
-  gap: 12px;
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 17px;
 }
-.group h2 {
-  font-size: 18px;
-  font-weight: 500;
+h2 svg {
+  font-size: 21px;
+  color: var(--on-surface-variant);
 }
-.lead,
 .hint {
   font-size: 13px;
   color: var(--on-surface-variant);
 }
-.error {
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--error-container);
-  color: var(--on-error-container);
+.empty {
+  margin-top: 10px;
 }
+
+.pending {
+  display: grid;
+  gap: 4px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--attention);
+}
+.pending h2 svg {
+  color: var(--attention-icon);
+}
+.active h2 {
+  padding-bottom: 7px;
+  border-bottom: 2px solid var(--rule);
+}
+.active .row {
+  border-bottom: 1px solid var(--hairline);
+}
+
 .row {
+  --size: 42px;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: 14px;
+  min-height: 62px;
+  padding: 8px 0;
 }
-.device {
-  display: grid;
-  gap: 12px;
-}
-.device.hidden .avatar,
-.device.hidden h3 {
-  opacity: 0.6;
-}
-.avatar {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  flex: none;
-  background: var(--secondary-container);
-  color: var(--on-secondary-container);
-  font-size: 22px;
-}
-.ttl {
+.name {
+  flex: 0 0 200px;
   min-width: 0;
-  flex: 1 1 200px;
 }
-.ttl h3 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
+.name h3 {
   font-size: 16px;
-  font-weight: 500;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
-.sub {
-  font-size: 12px;
-  color: var(--on-surface-variant);
+.row.hidden :is(.avatar, h3) {
+  opacity: 0.6;
 }
-.asset-tag {
-  font-size: 13px;
-  font-weight: 400;
+.kind {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  font-size: 12px;
   color: var(--muted);
 }
 .tag {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  font-size: 12px;
-  font-weight: 400;
   color: var(--on-surface-variant);
 }
 .tag.ok {
-  color: var(--dot-ok);
+  color: var(--ok);
 }
-.actions {
+.facts {
   display: flex;
-  align-items: center;
-  gap: 4px 8px;
-  margin-left: auto;
-}
-.edit {
-  display: grid;
-  gap: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--hairline);
-}
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
-  gap: 12px;
-}
-.icons {
-  display: flex;
+  flex: 1;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 3px 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.icon-choice {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  border: 1px solid var(--outline-variant);
-  background: transparent;
-  display: grid;
-  place-items: center;
-  font-size: 22px;
-  cursor: pointer;
+.facts li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.facts svg {
+  font-size: 19px;
+}
+.facts li:not(.warn-value) svg {
   color: var(--on-surface-variant);
 }
-.icon-choice:hover {
-  background: var(--state-hover);
-}
-.icon-choice[aria-checked='true'] {
-  background: var(--secondary-container);
-  color: var(--on-secondary-container);
-  border-color: transparent;
-}
-.edit-actions {
+.order {
   display: flex;
-  flex-wrap: wrap;
+}
+.order .icon-btn {
+  width: 36px;
+  border-radius: 8px;
+}
+.decide {
+  display: flex;
+  gap: 8px;
+}
+
+.ignored summary {
+  display: flex;
   align-items: center;
-  gap: 8px 12px;
+  gap: 7px;
+  width: max-content;
+  min-height: 44px;
+  font-weight: 600;
+  color: var(--on-surface-variant);
+  cursor: pointer;
+  list-style: none;
+}
+.ignored summary::-webkit-details-marker {
+  display: none;
+}
+.ignored summary svg {
+  font-size: 21px;
+}
+.ignored[open] .caret {
+  rotate: 180deg;
+}
+.count {
+  padding: 0 8px;
+  border-radius: 9px;
+  background: var(--segment);
+  font-size: 13px;
+}
+.ignored .name {
+  flex: 1;
+}
+
+@media (max-width: 1099px) {
+  .row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 2px 10px;
+    min-height: 0;
+    padding: 9px 0;
+  }
+  .order .icon-btn {
+    width: 38px;
+  }
+  .facts {
+    grid-column: 2 / -1;
+    gap: 2px 12px;
+    font-size: 13px;
+  }
+  .facts svg {
+    font-size: 17px;
+  }
+  .seen {
+    justify-self: start;
+  }
+  .active .facts {
+    grid-row: 2;
+  }
+  .active .seen {
+    grid-column: 2;
+    grid-row: 3;
+    margin-top: 4px;
+  }
+  .pending h3 {
+    font-size: 14px;
+  }
+  .pending .seen {
+    grid-column: 3 / -1;
+    grid-row: 1;
+  }
+  .decide {
+    grid-column: 1 / -1;
+    margin-top: 6px;
+  }
+  .decide .btn {
+    flex: 1;
+  }
+  .ignored .settings {
+    grid-column: 3 / -1;
+  }
+}
+@media (max-width: 719px) {
+  .active .settings {
+    padding: 0 11px;
+  }
+  .active .settings .text {
+    position: absolute;
+    clip-path: inset(50%);
+  }
 }
 </style>

@@ -2,13 +2,15 @@
 // PC の小窓やスマホのホーム画面から開く、温度と湿度を中心にした表示
 import { computed } from 'vue';
 import { seaLevelPressure } from '../../shared/derived';
+import DeviceAvatar from '../components/DeviceAvatar.vue';
+import DeviceSignal from '../components/DeviceSignal.vue';
 import ReceptionStatus from '../components/ReceptionStatus.vue';
 import { useNow } from '../composables/useNow';
 import { useObservations } from '../composables/useObservations';
 import { deviceColors } from '../lib/colors';
 import { formatAgo, formatNumber, formatTime } from '../lib/format';
-import { batteryIcon, deviceIcon, icons, signalIcon } from '../lib/icons';
-import { BATTERY_LOW, co2Level, isCentral, STALE_SECONDS, temperatureRangeState } from '../lib/status';
+import { icons } from '../lib/icons';
+import { attentionOf, isCentral, STALE_SECONDS } from '../lib/status';
 
 const { latest, shownDevices, fetchedAt } = useObservations();
 const now = useNow();
@@ -17,24 +19,20 @@ const colors = computed(() => deviceColors(latest.value?.devices ?? []));
 const rows = computed(() =>
   shownDevices.value.map((d) => {
     const r = d.lastReading;
-    const central = isCentral(d.kind);
-    const range = temperatureRangeState(r?.temperature, d.temperatureMin, d.temperatureMax);
     const p = r?.pressure ?? null;
     const t = r?.temperature ?? null;
     return {
       device: d,
       name: d.name ?? d.address,
-      icon: deviceIcon(d.icon, central),
       color: colors.value.get(d.id) ?? 'var(--s1)',
-      central,
+      central: isCentral(d.kind),
       stale: now.value - d.lastSeenAt > STALE_SECONDS,
-      out: range === 'above' || range === 'below',
+      attention: attentionOf(d, now.value),
       temperature: t,
       humidity: r?.humidity ?? null,
       battery: r?.battery ?? null,
       rssi: r?.rssi ?? null,
       co2: r?.co2 ?? null,
-      co2Warn: r?.co2 != null && co2Level(r.co2).level !== 'good',
       pressure:
         p === null
           ? null
@@ -62,37 +60,26 @@ const rows = computed(() =>
         v-for="row in rows"
         :key="row.device.id"
         class="row"
-        :class="{ stale: row.stale }"
-        :style="{ '--c': row.color }"
+        :class="{ stale: row.stale, attention: row.attention.any }"
       >
-        <span class="avatar dim"><component :is="row.icon" /></span>
+        <DeviceAvatar :device="row.device" :color="row.color" class="dim" />
         <div class="who">
           <span class="nm">
             <span class="n dim">{{ row.name }}</span>
             <span v-if="row.device.assetTag" class="tag dim">{{ row.device.assetTag }}</span>
+            <component :is="icons.warning" v-if="row.attention.any" class="alert" role="img" aria-label="注意" />
             <ReceptionStatus :last-seen-at="row.device.lastSeenAt" variant="icon" />
           </span>
-          <span class="sig dim">
-            <span
-              v-if="row.battery !== null"
-              class="it"
-              :class="{ warn: row.battery < BATTERY_LOW }"
-              :title="`電池 ${row.battery}%`"
-            >
-              <component :is="icons[batteryIcon(row.battery)]" /><span class="sr">電池 </span>{{ row.battery }}%
-            </span>
-            <span v-if="row.rssi !== null" class="it" :title="row.central ? 'Wi-Fi の電波' : 'BLE の電波'">
-              <component :is="icons[signalIcon(row.rssi, row.central)]" /><span class="sr">電波 </span
-              >{{ formatNumber(row.rssi, 0) }}<small>dBm</small>
-            </span>
-          </span>
+          <DeviceSignal :battery="row.battery" :rssi="row.rssi" :central="row.central" class="dim" />
         </div>
         <span class="vals dim">
-          <span class="t" :class="{ out: row.out }">{{ formatNumber(row.temperature, 1) }}<small>℃</small></span>
+          <span class="t" :class="{ out: row.attention.range }"
+            >{{ formatNumber(row.temperature, 1) }}<small>℃</small></span
+          >
           <span class="h">{{ formatNumber(row.humidity, 0) }}<small>%</small></span>
         </span>
-        <div v-if="row.central && (row.co2 !== null || row.pressure)" class="extra dim">
-          <span v-if="row.co2 !== null" :class="{ w: row.co2Warn }" title="CO2">
+        <div v-if="row.co2 !== null || row.pressure" class="extra dim">
+          <span v-if="row.co2 !== null" :class="{ 'warn-value': row.attention.co2 }" title="CO2">
             <component :is="icons.co2" /><b>{{ formatNumber(row.co2, 0) }}</b
             >ppm
           </span>
@@ -111,14 +98,14 @@ const rows = computed(() =>
   max-width: 560px;
   margin: 0 auto;
   min-height: 100vh;
-  background: var(--surface);
 }
 .top {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 4px 8px 0 16px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--hairline);
   font-size: 12px;
   color: var(--on-surface-variant);
 }
@@ -133,27 +120,23 @@ const rows = computed(() =>
 .list {
   list-style: none;
   margin: 0;
-  padding: 0 8px 8px;
+  padding: 0 0 8px;
 }
 .row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 2px 10px;
-  padding: 8px 8px;
+  padding: 8px 16px;
 }
 .row + .row {
   border-top: 1px solid var(--hairline);
 }
+.row.attention {
+  background: var(--attention);
+}
 .avatar {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--c) 22%, var(--surface));
-  color: color-mix(in srgb, var(--c) 70%, var(--on-surface));
-  font-size: 19px;
+  --size: 32px;
 }
 .who {
   display: grid;
@@ -166,7 +149,7 @@ const rows = computed(() =>
   gap: 6px;
   min-width: 0;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
 }
 .nm .n {
   overflow: hidden;
@@ -179,30 +162,16 @@ const rows = computed(() =>
   font-weight: 400;
   color: var(--muted);
 }
-.sig {
-  display: flex;
-  gap: 8px;
+.nm .alert {
+  flex: none;
+  font-size: 17px;
+  color: var(--attention-icon);
+}
+.signal {
   font-size: 11px;
-  color: var(--on-surface-variant);
-  white-space: nowrap;
 }
-.sig .it {
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-}
-.sig svg {
+.signal :deep(svg) {
   font-size: 13px;
-}
-.sig small {
-  font-size: 10px;
-  margin-left: 1px;
-}
-.sig .it.warn {
-  color: var(--on-warn-container);
-  background: var(--warn-container);
-  border-radius: 4px;
-  padding: 0 4px 0 1px;
 }
 .vals {
   display: flex;
@@ -240,7 +209,7 @@ const rows = computed(() =>
 }
 .extra span {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 3px;
 }
 .extra b {
@@ -249,18 +218,17 @@ const rows = computed(() =>
   color: var(--on-surface);
 }
 .extra svg {
+  align-self: center;
   font-size: 16px;
 }
-.extra .w {
-  color: var(--on-warn-container);
-  background: var(--warn-container);
-  border-radius: 6px;
-  padding: 0 6px 0 3px;
+.extra .warn-value {
+  font-weight: 400;
 }
-.extra .w b {
+.extra .warn-value b {
   color: inherit;
 }
 .row.stale .dim {
   opacity: 0.42;
+  filter: grayscale(1);
 }
 </style>

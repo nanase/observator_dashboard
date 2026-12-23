@@ -1,30 +1,12 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue';
+import { ref } from 'vue';
+import { usePopup } from '../composables/usePopup';
 
-defineProps<{ label: string; align?: 'start' | 'end' }>();
+defineProps<{ label: string }>();
 
-const open = ref(false);
 const root = ref<HTMLElement | null>(null);
-
-function onPointerDown(e: PointerEvent) {
-  if (root.value && !root.value.contains(e.target as Node)) open.value = false;
-}
-function onKeyDown(e: KeyboardEvent) {
-  if (e.key === 'Escape') open.value = false;
-}
-
-watch(open, (value) => {
-  if (value) {
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-  } else {
-    document.removeEventListener('pointerdown', onPointerDown);
-    document.removeEventListener('keydown', onKeyDown);
-  }
-});
-onBeforeUnmount(() => {
-  open.value = false;
-});
+const panel = ref<HTMLElement | null>(null);
+const { open } = usePopup(root, panel);
 </script>
 
 <template>
@@ -32,7 +14,7 @@ onBeforeUnmount(() => {
     <button type="button" class="popover-trigger" :aria-label="label" :aria-expanded="open" @click="open = !open">
       <slot name="trigger" />
     </button>
-    <span v-if="open" class="popover" :class="align ?? 'end'" role="dialog" :aria-label="label">
+    <span v-if="open" ref="panel" class="popover" role="dialog" :aria-label="label">
       <slot />
     </span>
   </span>
@@ -62,6 +44,7 @@ onBeforeUnmount(() => {
 .popover {
   position: absolute;
   top: calc(100% + 8px);
+  right: 0;
   z-index: 20;
   width: max-content;
   max-width: min(280px, 80vw);
@@ -75,11 +58,5 @@ onBeforeUnmount(() => {
   line-height: 1.5;
   white-space: normal;
   text-align: left;
-}
-.popover.end {
-  right: 0;
-}
-.popover.start {
-  left: 0;
 }
 </style>

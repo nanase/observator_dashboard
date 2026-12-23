@@ -31,7 +31,10 @@ async function commit() {
   }
   // 前後の空白を除くなど、保存した値が整えられていれば、それに合わせる。失敗したら入力を残す
   await nextTick();
-  if (saved && String(draft.value) === sent) draft.value = props.value;
+  if (String(draft.value) !== sent) {
+    // 保存している間に書き足して欄を離れていたら、その分も保存する
+    if (!editing.value) await commit();
+  } else if (saved) draft.value = props.value;
 }
 
 function blur() {

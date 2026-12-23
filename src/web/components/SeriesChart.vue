@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 複数デバイスの推移を重ねるグラフ。集計済みの粒度では最小〜最大の帯と平均の線で描く
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { type Component, computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { formatDate, formatNumber, formatTime, jst } from '../lib/format';
 
 export interface ChartPoint {
@@ -13,6 +13,7 @@ export interface ChartPoint {
 export interface ChartSeries {
   id: number;
   name: string;
+  icon: Component;
   color: string;
   points: ChartPoint[];
 }
@@ -40,9 +41,15 @@ onMounted(() => {
 });
 onBeforeUnmount(() => observer?.disconnect());
 
-const height = computed(() => (width.value < 560 ? 260 : 340));
-const showLabels = computed(() => width.value >= 560 && props.series.length <= 4);
-const pad = computed(() => ({ l: 44, r: showLabels.value ? 88 : 10, t: 10, b: 26 }));
+const compact = computed(() => width.value < 560);
+const height = computed(() => (width.value < 1040 ? 380 : 500));
+const showLabels = computed(() => props.series.length <= 4);
+const pad = computed(() => ({
+  l: compact.value ? 34 : 40,
+  r: showLabels.value ? (compact.value ? 84 : 128) : 10,
+  t: 10,
+  b: 26,
+}));
 const plotW = computed(() => width.value - pad.value.l - pad.value.r);
 const plotH = computed(() => height.value - pad.value.t - pad.value.b);
 
@@ -73,8 +80,8 @@ const yScale = computed(() => {
   }
   if (props.range?.min != null) min = Math.min(min, props.range.min);
   if (props.range?.max != null) max = Math.max(max, props.range.max);
-  if (!Number.isFinite(min)) return niceTicks(0, 1, 4);
-  return niceTicks(min, max, height.value < 300 ? 4 : 5);
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return niceTicks(0, 1, 4);
+  return niceTicks(min, max, height.value < 500 ? 5 : 7);
 });
 const tickDigits = computed(() => (yScale.value.step < 1 ? (yScale.value.step < 0.1 ? 2 : 1) : 0));
 
@@ -161,7 +168,7 @@ const endLabels = computed(() => {
     .filter((p) => p.end)
     .map((p) => ({ s: p.s, x: p.end!.x, y: p.end!.y, ly: p.end!.y, v: p.end!.v }))
     .sort((a, b) => a.ly - b.ly);
-  for (let i = 1; i < labels.length; i++) labels[i].ly = Math.max(labels[i].ly, labels[i - 1].ly + 15);
+  for (let i = 1; i < labels.length; i++) labels[i].ly = Math.max(labels[i].ly, labels[i - 1].ly + 20);
   const over = labels.length ? labels[labels.length - 1].ly - (pad.value.t + plotH.value) : 0;
   if (over > 0) labels.forEach((l) => (l.ly -= over));
   return labels;
@@ -287,12 +294,12 @@ function onKeyDown(e: KeyboardEvent) {
         <circle v-if="p.end" class="end" r="4" :cx="p.end.x" :cy="p.end.y" :style="{ fill: p.s.color }" />
       </template>
       <template v-if="showLabels">
-        <g v-for="l in endLabels" :key="`n${l.s.id}`">
-          <path class="leader" :d="`M${l.x + 5} ${l.y}L${pad.l + plotW + 8} ${l.ly}`" />
-          <text class="elabel" :x="pad.l + plotW + 10" :y="l.ly + 4">
-            {{ l.s.name }}{{ band ? '' : ' ' + formatNumber(l.v, digits) }}
-          </text>
-        </g>
+        <path
+          v-for="l in endLabels"
+          :key="`n${l.s.id}`"
+          class="leader"
+          :d="`M${l.x + 6} ${l.y}L${pad.l + plotW + 10} ${l.ly}`"
+        />
       </template>
       <g v-if="tooltip">
         <line class="cross" :x1="tooltip.x" :x2="tooltip.x" :y1="pad.t" :y2="pad.t + plotH" />
@@ -301,6 +308,19 @@ function onKeyDown(e: KeyboardEvent) {
         </template>
       </g>
     </svg>
+    <template v-if="showLabels">
+      <span
+        v-for="l in endLabels"
+        :key="l.s.id"
+        class="end-label"
+        :class="{ compact }"
+        :style="{ left: `${pad.l + plotW + 12}px`, top: `${l.ly}px` }"
+      >
+        <component :is="l.s.icon" v-if="!compact" />
+        <span class="name">{{ l.s.name }}</span>
+        <template v-if="!band">{{ formatNumber(l.v, digits) }}</template>
+      </span>
+    </template>
     <div v-if="tooltip" class="tip" :style="{ left: `${tooltip.left}px`, top: `${pad.t}px` }">
       <div class="when">{{ tooltipTime(tooltip.t) }}</div>
       <div v-for="row in tooltip.rows" :key="row.s.id" class="row">
@@ -321,7 +341,7 @@ function onKeyDown(e: KeyboardEvent) {
   position: relative;
   min-width: 0;
 }
-svg {
+.chart > svg {
   display: block;
   width: 100%;
   overflow: visible;
@@ -337,7 +357,7 @@ svg {
 }
 .tick {
   fill: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .range {
   fill: var(--range-wash);
@@ -353,7 +373,7 @@ svg {
   stroke-linecap: round;
 }
 .end {
-  stroke: var(--card);
+  stroke: var(--surface);
   stroke-width: 2;
 }
 .leader {
@@ -361,9 +381,29 @@ svg {
   stroke-width: 1;
   fill: none;
 }
-.elabel {
-  fill: var(--on-surface-variant);
+.end-label {
+  position: absolute;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  translate: 0 -50%;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.end-label.compact {
   font-size: 12px;
+}
+.end-label svg {
+  width: auto;
+  font-size: 18px;
+  color: var(--on-surface-variant);
+}
+.end-label .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .cross {
   stroke: var(--outline);
@@ -398,7 +438,7 @@ svg {
   align-self: center;
 }
 .row b {
-  font-weight: 500;
+  font-weight: 600;
   font-size: 13px;
 }
 .row .nm {
