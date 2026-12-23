@@ -3,11 +3,14 @@ import { computed, reactive, ref, shallowRef, watch } from 'vue';
 import type { Device, SeriesResponse } from '../../shared/api';
 import { absoluteHumidity, dewPoint, discomfortIndex, seaLevelPressure } from '../../shared/derived';
 import type { Metric } from '../../shared/metrics';
+import DeviceAvatar from '../components/DeviceAvatar.vue';
+import MenuButton from '../components/MenuButton.vue';
 import SeriesChart, { type ChartPoint, type ChartSeries } from '../components/SeriesChart.vue';
 import { handleApiError, useObservations } from '../composables/useObservations';
 import { api } from '../lib/api';
 import { deviceColors } from '../lib/colors';
 import { formatDate, jst } from '../lib/format';
+import { deviceIcon, type IconName, icons } from '../lib/icons';
 import { isCentral } from '../lib/status';
 
 type RangeKey = '24h' | '7d' | '30d' | '1y' | 'custom';
@@ -24,16 +27,45 @@ const RANGES: { key: RangeKey; label: string; seconds?: number }[] = [
 // only: その指標を測っているデバイスの種類。セントラルは電池を持たない
 const METRICS: Record<
   ChartMetric,
-  { label: string; unit: string; digits: number; source: Metric[]; only?: 'central' | 'sensor'; derived?: boolean }
+  {
+    label: string;
+    icon: IconName;
+    unit: string;
+    digits: number;
+    source: Metric[];
+    only?: 'central' | 'sensor';
+    derived?: boolean;
+  }
 > = {
-  temp: { label: '温度', unit: '℃', digits: 1, source: ['temperature'] },
-  hum: { label: '湿度', unit: '%', digits: 0, source: ['humidity'] },
-  dew: { label: '露点', unit: '℃', digits: 1, source: ['temperature', 'humidity'], derived: true },
-  ah: { label: '絶対湿度', unit: 'g/m³', digits: 1, source: ['temperature', 'humidity'], derived: true },
-  di: { label: '不快指数', unit: '', digits: 0, source: ['temperature', 'humidity'], derived: true },
-  co2: { label: 'CO2', unit: 'ppm', digits: 0, source: ['co2'], only: 'central' },
-  slp: { label: '海面気圧', unit: 'hPa', digits: 1, source: ['pressure', 'temperature'], only: 'central' },
-  bat: { label: '電池', unit: '%', digits: 0, source: ['battery'], only: 'sensor' },
+  temp: { label: '温度', icon: 'thermometer', unit: '℃', digits: 1, source: ['temperature'] },
+  hum: { label: '湿度', icon: 'humidity', unit: '%', digits: 0, source: ['humidity'] },
+  dew: { label: '露点', icon: 'dew-point', unit: '℃', digits: 1, source: ['temperature', 'humidity'], derived: true },
+  ah: {
+    label: '絶対湿度',
+    icon: 'water-drop',
+    unit: 'g/m³',
+    digits: 1,
+    source: ['temperature', 'humidity'],
+    derived: true,
+  },
+  di: {
+    label: '不快指数',
+    icon: 'mood-neutral',
+    unit: '',
+    digits: 0,
+    source: ['temperature', 'humidity'],
+    derived: true,
+  },
+  co2: { label: 'CO2', icon: 'co2', unit: 'ppm', digits: 0, source: ['co2'], only: 'central' },
+  slp: {
+    label: '海面気圧',
+    icon: 'speed',
+    unit: 'hPa',
+    digits: 1,
+    source: ['pressure', 'temperature'],
+    only: 'central',
+  },
+  bat: { label: '電池', icon: 'battery-full', unit: '%', digits: 0, source: ['battery'], only: 'sensor' },
 };
 
 // 測定値をそのまま描く指標
@@ -110,6 +142,10 @@ const period = computed(() => {
   const seconds = RANGES.find((r) => r.key === state.range)!.seconds!;
   return { from: now - seconds, to: now };
 });
+
+const rangeLabel = computed(() => RANGES.find((r) => r.key === state.range)?.label);
+const selectedDevices = computed(() => devices.value.filter((d) => state.selected.includes(d.id)));
+const AVATARS = 3;
 
 const measures = (d: Device) => {
   const only = metric.value.only;
@@ -200,7 +236,13 @@ const chartSeries = computed<ChartSeries[]>(() => {
       }
     });
     return [
-      { id: device.id, name: device.name ?? device.address, color: colors.value.get(device.id) ?? 'var(--s1)', points },
+      {
+        id: device.id,
+        name: device.name ?? device.address,
+        icon: deviceIcon(device.icon, isCentral(device.kind)),
+        color: colors.value.get(device.id) ?? 'var(--s1)',
+        points,
+      },
     ];
   });
 });
@@ -229,64 +271,94 @@ function toggle(id: number) {
 
 <template>
   <section class="charts">
-    <div class="filters" role="group" aria-label="グラフの条件">
-      <div class="fg">
-        <span class="fl">期間</span>
-        <div class="seg" role="group" aria-label="期間">
+    <div class="conditions" role="group" aria-label="グラフの条件">
+      <h2 class="metric">
+        <MenuButton :label="`指標: ${metric.label}`" plain>
+          <template #trigger>
+            <component :is="icons[metric.icon]" />{{ usesLocalPressure ? '気圧' : metric.label
+            }}<small v-if="metric.unit">{{ metric.unit }}</small>
+          </template>
+          <template #default="{ close }">
+            <button
+              v-for="(m, key) in METRICS"
+              :key="key"
+              type="button"
+              class="item"
+              :aria-pressed="state.metric === key"
+              @click="
+                state.metric = key;
+                close();
+              "
+            >
+              <component :is="icons[m.icon]" />{{ m.label }}<component :is="icons.check" class="mark" />
+            </button>
+          </template>
+        </MenuButton>
+      </h2>
+
+      <MenuButton :label="`期間: ${rangeLabel}`" class="period" align="end">
+        <template #trigger><component :is="icons.calendar" class="calendar" />{{ rangeLabel }}</template>
+        <template #default="{ close }">
           <button
             v-for="r in RANGES"
             :key="r.key"
             type="button"
+            class="item"
             :aria-pressed="state.range === r.key"
-            @click="state.range = r.key"
+            @click="
+              state.range = r.key;
+              r.key !== 'custom' && close();
+            "
           >
-            {{ r.label }}
+            {{ r.label }}<component :is="icons.check" class="mark" />
           </button>
-        </div>
-        <span v-if="state.range === 'custom'" class="custom">
-          <label
-            ><span class="sr">開始日</span><input v-model="state.customFrom" type="date" :max="state.customTo"
-          /></label>
-          <span>〜</span>
-          <label><span class="sr">終了日</span><input v-model="state.customTo" type="date" :max="today()" /></label>
-        </span>
-      </div>
-      <div class="fg">
-        <label class="fl" for="metric">指標</label>
-        <select id="metric" v-model="state.metric" class="sel">
-          <option v-for="(m, key) in METRICS" :key="key" :value="key">{{ m.label }}</option>
-        </select>
-      </div>
-      <div class="fg">
-        <span class="fl">デバイス</span>
-        <div class="chips" role="group" aria-label="表示するデバイス">
-          <button
-            v-for="d in devices"
-            :key="d.id"
-            type="button"
-            class="dchip"
-            :class="{ na: !measures(d) }"
-            :aria-pressed="state.selected.includes(d.id)"
-            :style="{ '--c': colors.get(d.id) }"
-            :title="measures(d) ? undefined : 'この指標は測っていません'"
-            @click="toggle(d.id)"
-          >
-            <span class="key"></span>{{ d.name ?? d.address }}
-          </button>
-        </div>
-      </div>
+          <div v-if="state.range === 'custom'" class="custom">
+            <label>開始日<input v-model="state.customFrom" type="date" :max="state.customTo" /></label>
+            <label>終了日<input v-model="state.customTo" type="date" :max="today()" /></label>
+          </div>
+        </template>
+      </MenuButton>
+
+      <MenuButton :label="`デバイス: ${selectedDevices.length} 台を選択中`" class="targets" align="end">
+        <template #trigger>
+          <span v-if="selectedDevices.length" class="avatars">
+            <DeviceAvatar
+              v-for="d in selectedDevices.slice(0, AVATARS)"
+              :key="d.id"
+              :device="d"
+              :color="colors.get(d.id)"
+            />
+            <span v-if="selectedDevices.length > AVATARS" class="more">+{{ selectedDevices.length - AVATARS }}</span>
+          </span>
+          <span v-else>デバイスを選択</span>
+        </template>
+        <button
+          v-for="d in devices"
+          :key="d.id"
+          type="button"
+          class="item"
+          :class="{ na: !measures(d) }"
+          :aria-pressed="state.selected.includes(d.id)"
+          @click="toggle(d.id)"
+        >
+          <DeviceAvatar :device="d" :color="colors.get(d.id)" />
+          <span class="name">{{ d.name ?? d.address }}<small v-if="!measures(d)">この指標は測っていません</small></span>
+          <component :is="state.selected.includes(d.id) ? icons['check-circle'] : icons.circle" class="mark" />
+        </button>
+      </MenuButton>
     </div>
 
-    <div class="panel">
-      <h2 class="title">
-        {{ usesLocalPressure ? '気圧' : metric.label }}<span v-if="metric.unit" class="unit">{{ metric.unit }}</span>
-      </h2>
-      <p class="sub">{{ subtitle }}</p>
-      <ul class="legend">
-        <li v-for="s in chartSeries" :key="s.id" :style="{ '--c': s.color }"><span class="key"></span>{{ s.name }}</li>
-        <li v-if="band && chartSeries.length"><span class="bandkey"></span>帯 = 最小〜最大、線 = 平均</li>
-        <li v-if="chartRange"><span class="rangekey"></span>適正範囲</li>
-      </ul>
+    <div>
+      <div class="about">
+        <p class="sub">{{ subtitle }}</p>
+        <ul class="legend">
+          <li v-for="s in chartSeries" :key="s.id" :style="{ '--c': s.color }">
+            <span class="key"></span>{{ s.name }}
+          </li>
+          <li v-if="band && chartSeries.length"><span class="bandkey"></span>帯 = 最小〜最大、線 = 平均</li>
+          <li v-if="chartRange"><span class="rangekey"></span>適正範囲</li>
+        </ul>
+      </div>
       <p v-if="error" class="message">グラフを読み込めませんでした（{{ error }}）</p>
       <p v-else-if="targets.length === 0" class="message">
         {{
@@ -323,142 +395,160 @@ function toggle(id: number) {
 </template>
 
 <style scoped>
-.charts {
-  display: grid;
-  gap: 16px;
-}
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 24px;
-  align-items: center;
-}
-.fg {
+.conditions {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
-  min-width: 0;
+  margin-bottom: 8px;
 }
-.fl {
-  font-size: 12px;
-  color: var(--on-surface-variant);
+.metric {
+  margin: 0 auto 0 -12px;
 }
-.seg {
-  display: inline-flex;
-  flex-wrap: wrap;
-  border: 1px solid var(--outline);
-  border-radius: 20px;
-  overflow: hidden;
-}
-.seg button {
-  min-height: 36px;
-  padding: 0 14px;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.seg button + button {
-  border-left: 1px solid var(--outline);
-}
-.seg button:hover {
-  background: var(--state-hover);
-}
-.seg button[aria-pressed='true'] {
-  background: var(--secondary-container);
-  color: var(--on-secondary-container);
-}
-.custom {
-  display: inline-flex;
-  align-items: center;
+.metric :deep(.trigger) {
   gap: 8px;
-  font-size: 13px;
+  min-height: 50px;
+  font-size: 25px;
 }
-.custom input,
-.sel {
-  min-height: 36px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--outline);
-  background: var(--card);
-  color: var(--on-surface);
+.metric :deep(.trigger > svg) {
+  font-size: 30px;
 }
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.metric :deep(.trigger > .caret) {
+  font-size: 24px;
 }
-.dchip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 12px 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--outline);
-  background: transparent;
-  color: var(--on-surface-variant);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.dchip:hover {
-  background: var(--state-hover);
-}
-.dchip .key {
-  width: 14px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--outline-variant);
-}
-.dchip[aria-pressed='true'] {
-  background: var(--secondary-container);
-  color: var(--on-secondary-container);
-  border-color: transparent;
-}
-.dchip[aria-pressed='true'] .key {
-  background: var(--c);
-}
-.dchip.na {
-  opacity: 0.45;
-}
-.title {
-  font-size: 18px;
-  font-weight: 500;
-}
-.title .unit {
-  font-size: 14px;
+.metric small {
+  font-size: 16px;
   font-weight: 400;
   color: var(--on-surface-variant);
-  margin-left: 6px;
 }
-.sub {
+.item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.item:hover {
+  background: var(--state-hover);
+}
+.item > svg {
+  font-size: 22px;
+  color: var(--on-surface-variant);
+}
+.item > .mark {
+  margin-left: auto;
+  color: var(--muted);
+}
+.item[aria-pressed='true'] > .mark {
+  color: var(--primary);
+}
+:is(.metric, .period) .item[aria-pressed='true'] {
+  background: var(--primary-container);
+}
+:is(.metric, .period) .item[aria-pressed='false'] > .mark {
+  visibility: hidden;
+}
+.item .name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.item small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--on-surface-variant);
+}
+.item.na :is(.avatar, .name) {
+  opacity: 0.6;
+}
+.targets {
+  --size: 32px;
+}
+.targets :deep(.trigger) {
+  padding-left: 6px;
+}
+.targets :deep(.trigger > span:not(.avatars)) {
+  padding-left: 6px;
+}
+.avatars {
+  display: flex;
+  align-items: center;
+}
+.avatars > .avatar {
+  box-sizing: content-box;
+  border: 2px solid var(--surface);
+}
+.avatars > .avatar + .avatar {
+  margin-left: -10px;
+}
+/* 丸いアイコンの色は部屋の色に合わせる */
+.avatars :deep(svg),
+.item .avatar :deep(svg) {
+  font-size: inherit;
+  color: inherit;
+}
+.more {
+  padding: 0 2px 0 4px;
   font-size: 13px;
   color: var(--on-surface-variant);
-  margin-top: 2px;
+}
+.custom {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 10px;
+  border-top: 1px solid var(--hairline);
+}
+.custom label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--on-surface-variant);
+}
+.custom input {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--outline);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--on-surface);
+  font-size: 16px;
+}
+.about {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 20px;
+  margin-bottom: 14px;
+  color: var(--on-surface-variant);
 }
 .legend {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 16px;
-  list-style: none;
+  margin: 0;
   padding: 0;
-  margin: 10px 0 6px;
-  font-size: 12px;
-  color: var(--on-surface-variant);
+  list-style: none;
 }
 .legend li {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  overflow-wrap: anywhere;
 }
 .legend .key {
+  flex: none;
   width: 16px;
-  height: 2px;
-  border-radius: 1px;
+  height: 3px;
+  border-radius: 2px;
   background: var(--c);
 }
 .legend .bandkey {
@@ -488,5 +578,47 @@ function toggle(id: number) {
 .loading {
   opacity: 0.6;
   transition: opacity 0.2s;
+}
+
+@media (max-width: 719px) {
+  .conditions {
+    flex-wrap: wrap;
+    gap: 6px 4px;
+  }
+  .metric small {
+    font-size: 14px;
+  }
+  .metric :deep(.trigger) {
+    gap: 4px;
+    padding: 0 6px 0 10px;
+    font-size: 20px;
+  }
+  .metric :deep(.trigger > svg) {
+    font-size: 25px;
+  }
+  .period :deep(.trigger),
+  .targets :deep(.trigger) {
+    gap: 2px;
+    padding: 0 4px 0 8px;
+    font-size: 13px;
+  }
+  .targets :deep(.trigger) {
+    --size: 28px;
+    padding-left: 4px;
+  }
+  .period .calendar {
+    display: none;
+  }
+  .avatars > .avatar + .avatar {
+    margin-left: -14px;
+  }
+  .about {
+    font-size: 13px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading {
+    transition: none;
+  }
 }
 </style>

@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef } from 'vue';
 import type { Device, LatestResponse, SeriesResponse } from '../../shared/api';
 import { api, SessionExpiredError } from '../lib/api';
+import type { RecentSeries } from '../lib/spark';
 
 const LATEST_INTERVAL_MS = 30_000;
 const RECENT_INTERVAL_MS = 5 * 60_000;
@@ -64,14 +65,6 @@ function start() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') refresh();
   });
-}
-
-export interface RecentSeries {
-  ts: number[];
-  temperature: (number | null)[];
-  humidity: (number | null)[];
-  pressure: (number | null)[];
-  co2: (number | null)[];
 }
 
 export function useObservations() {

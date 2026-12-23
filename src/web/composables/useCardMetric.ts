@@ -1,13 +1,13 @@
 import { ref, watch } from 'vue';
+import type { IconName } from '../lib/icons';
+import type { CardMetric } from '../lib/spark';
 
-// ダッシュボードのカードの 24 時間グラフに出す指標。全カードで共通にし、端末ごとに覚える
-export type CardMetric = 'temperature' | 'humidity' | 'pressure' | 'co2';
-
-export const CARD_METRICS: { key: CardMetric; label: string }[] = [
-  { key: 'temperature', label: '温度' },
-  { key: 'humidity', label: '湿度' },
-  { key: 'pressure', label: '気圧' },
-  { key: 'co2', label: 'CO2' },
+// ダッシュボードの 24 時間グラフに出す指標。全部の部屋で共通にし、端末ごとに覚える
+export const CARD_METRICS: { key: CardMetric; label: string; icon: IconName }[] = [
+  { key: 'temperature', label: '温度', icon: 'thermometer' },
+  { key: 'humidity', label: '湿度', icon: 'humidity' },
+  { key: 'pressure', label: '気圧', icon: 'speed' },
+  { key: 'co2', label: 'CO2', icon: 'co2' },
 ];
 
 const STORAGE_KEY = 'observator.cardMetric';

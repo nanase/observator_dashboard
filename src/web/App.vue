@@ -27,53 +27,12 @@ function relogin() {
 </script>
 
 <template>
-  <div v-if="sessionExpired" class="session" role="alert">
-    <component :is="icons.warning" />
-    ログインの有効期限が切れました。
-    <button type="button" class="btn filled" @click="relogin">ログインし直す</button>
-  </div>
-
-  <RouterView v-if="bare" />
-
-  <div v-else class="wrap">
-    <div class="app">
-      <header class="topbar">
-        <RouterLink to="/" class="brand">
-          <span class="logo" aria-hidden="true"><component :is="icons.sensors" /></span>
-          <h1>Observator</h1>
-        </RouterLink>
-        <div class="clock">
-          <span class="date">{{ formatDateLong(now) }}</span>
-          <span class="time">{{ formatTime(now) }}</span>
-          <span v-if="fetchedAt" class="ago" title="最終更新"
-            ><component :is="icons.update" />{{ formatAgo(now - fetchedAt) }}</span
-          >
-          <span v-if="shownDevices.length" class="ago" title="受信中のデバイス">
-            <i class="dot" :class="{ warn: receiving < shownDevices.length }" aria-hidden="true"></i>
-            受信 {{ receiving }} / {{ shownDevices.length }} 台
-          </span>
-        </div>
-        <div class="actions">
-          <button
-            type="button"
-            class="icon-btn"
-            :aria-label="`テーマ: ${THEME_LABELS[theme.mode.value]}（押すと切り替え）`"
-            :title="`テーマ: ${THEME_LABELS[theme.mode.value]}`"
-            @click="theme.cycle"
-          >
-            <component :is="icons[THEME_ICONS[theme.mode.value]]" />
-          </button>
-          <RouterLink
-            to="/devices"
-            class="icon-btn"
-            :aria-label="pendingCount ? `承認待ちのデバイス ${pendingCount} 台` : 'デバイスの管理'"
-            :title="pendingCount ? `承認待ち ${pendingCount} 台` : '承認待ちはありません'"
-          >
-            <component :is="icons['how-to-reg']" />
-            <span v-if="pendingCount" class="badge">{{ pendingCount }}</span>
-          </RouterLink>
-        </div>
-      </header>
+  <header v-if="!bare" class="bar">
+    <div class="inner">
+      <RouterLink to="/" class="brand">
+        <span class="logo" aria-hidden="true"><component :is="icons.sensors" /></span>
+        <h1>Observator</h1>
+      </RouterLink>
       <nav class="tabs" aria-label="画面">
         <RouterLink to="/" :aria-current="route.path === '/' ? 'page' : undefined">
           <component :is="icons.dashboard" />ダッシュボード
@@ -86,45 +45,74 @@ function relogin() {
         </RouterLink>
         <RouterLink to="/mini"><component :is="icons.smartphone" />ミニマル</RouterLink>
       </nav>
-      <main class="content">
-        <p v-if="error" class="error">最新の値を取得できませんでした（{{ error }}）。30 秒後に再試行します。</p>
-        <RouterView />
-      </main>
+      <div class="clock">
+        <span class="time">{{ formatTime(now) }}</span>
+        <span class="date">{{ formatDateLong(now) }}</span>
+      </div>
+      <div class="state">
+        <span v-if="fetchedAt" title="最終更新"><component :is="icons.update" />{{ formatAgo(now - fetchedAt) }}</span>
+        <span v-if="shownDevices.length" title="受信中のデバイス">
+          <component :is="icons.sensors" :class="receiving < shownDevices.length ? 'some' : 'all'" />受信
+          {{ receiving }} / {{ shownDevices.length }} 台
+        </span>
+      </div>
+      <div class="actions">
+        <button
+          type="button"
+          class="icon-btn"
+          :aria-label="`テーマ: ${THEME_LABELS[theme.mode.value]}（押すと切り替え）`"
+          :title="`テーマ: ${THEME_LABELS[theme.mode.value]}`"
+          @click="theme.cycle"
+        >
+          <component :is="icons[THEME_ICONS[theme.mode.value]]" />
+        </button>
+        <RouterLink
+          to="/devices"
+          class="icon-btn"
+          :aria-label="pendingCount ? `承認待ちのデバイス ${pendingCount} 台` : 'デバイスの管理'"
+          :title="pendingCount ? `承認待ち ${pendingCount} 台` : '承認待ちはありません'"
+        >
+          <component :is="icons['how-to-reg']" />
+          <span v-if="pendingCount" class="badge">{{ pendingCount }}</span>
+        </RouterLink>
+      </div>
     </div>
+  </header>
+
+  <div v-if="sessionExpired" class="session" role="alert">
+    <component :is="icons.warning" />
+    ログインの有効期限が切れました。
+    <button type="button" class="btn filled" @click="relogin">ログインし直す</button>
   </div>
+
+  <RouterView v-if="bare" />
+  <main v-else class="content">
+    <p v-if="error" class="error-message">最新の値を取得できませんでした（{{ error }}）。30 秒後に再試行します。</p>
+    <RouterView />
+  </main>
 </template>
 
 <style scoped>
-.wrap {
+.bar {
+  background: var(--bar);
+  color: var(--bar-fg);
+  border-bottom: 1px solid var(--bar-line);
+}
+.inner {
+  display: flex;
+  align-items: center;
+  gap: 20px;
   max-width: 1240px;
   margin: 0 auto;
-  padding: 16px;
+  padding: 10px 24px;
 }
-@media (max-width: 599px) {
-  .wrap {
-    padding: 0;
-  }
-  .app {
-    border-radius: 0 !important;
-  }
-}
-.app {
-  background: var(--surface);
-  border-radius: 24px;
-  border: 1px solid var(--card-border);
-  min-height: calc(100vh - 32px);
-}
-.topbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  padding: 12px 16px 0;
+.bar :focus-visible {
+  outline-color: var(--bar-fg);
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   color: inherit;
   text-decoration: none;
 }
@@ -134,126 +122,99 @@ function relogin() {
   border-radius: 12px;
   display: grid;
   place-items: center;
-  background: var(--primary-container);
-  color: var(--on-primary-container);
+  background: var(--bar-logo);
+  color: #10324c;
   font-size: 24px;
 }
 .brand h1 {
-  font-size: 22px;
-  font-weight: 500;
-}
-.clock {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  margin-left: auto;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-.date {
-  color: var(--on-surface-variant);
-  font-size: 13px;
-}
-.time {
-  font-size: 22px;
-  font-weight: 500;
-}
-.ago {
-  color: var(--on-surface-variant);
-  font-size: 13px;
-  white-space: nowrap;
-}
-/* アイコンは文字のベースラインに載せ、ほかの要素と高さをそろえる */
-.ago svg {
-  font-size: 15px;
-  vertical-align: -2px;
-  margin-right: 4px;
-}
-.actions {
-  display: flex;
-  align-items: center;
-}
-.ago .dot {
-  width: 8px;
-  height: 8px;
-  vertical-align: 0;
-  margin-right: 6px;
-}
-.badge {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: var(--error);
-  color: var(--on-primary);
-  font-size: 11px;
-  line-height: 16px;
-  text-align: center;
-}
-@media (max-width: 599px) {
-  .clock {
-    order: 3;
-    width: 100%;
-    justify-content: flex-start;
-    margin-left: 0;
-    padding: 0 0 4px 52px;
-    gap: 8px;
-  }
-  .time {
-    font-size: 18px;
-  }
-  .actions {
-    margin-left: auto;
-  }
+  font-size: 20px;
 }
 .tabs {
   display: flex;
   gap: 4px;
-  padding: 4px 16px 0;
-  border-bottom: 1px solid var(--hairline);
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 .tabs a {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
-  padding: 12px 12px 10px;
+  padding: 9px 13px;
+  border-radius: 10px;
+  color: var(--bar-sub);
+  font-weight: 600;
   text-decoration: none;
-  color: var(--on-surface-variant);
-  font-weight: 500;
-  font-size: 14px;
-  border-bottom: 3px solid transparent;
-  border-radius: 3px 3px 0 0;
   white-space: nowrap;
 }
-.tabs a svg {
-  font-size: 18px;
+.tabs a:hover,
+.bar .icon-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.tabs svg {
+  font-size: 22px;
 }
 .tabs a[aria-current='page'] {
-  color: var(--primary);
-  border-bottom-color: var(--primary);
+  background: var(--tab-current);
+  color: var(--tab-current-fg);
 }
-.tabs a:hover {
-  background: var(--state-hover);
+.clock {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.time {
+  font-size: 24px;
+  font-weight: 600;
+}
+.date,
+.state,
+.bar .icon-btn {
+  color: var(--bar-sub);
+}
+.state {
+  display: grid;
+  font-size: 13px;
+}
+.state span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.state svg {
+  font-size: 18px;
+}
+.state .some {
+  color: #fab219;
+}
+.state .all {
+  color: #5fd35f;
+}
+.actions {
+  display: flex;
+}
+.badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: #d03b3b;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  text-align: center;
 }
 .content {
-  padding: 16px;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 16px 24px 24px;
 }
-@media (min-width: 720px) {
-  .content {
-    padding: 20px 24px 24px;
-  }
-}
-.error {
+.content > .error-message {
   margin-bottom: 16px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--error-container);
-  color: var(--on-error-container);
 }
 .session {
   position: sticky;
@@ -270,5 +231,67 @@ function relogin() {
 }
 .session svg {
   font-size: 20px;
+}
+
+@media (max-width: 1099px) {
+  .bar {
+    border-bottom: 0;
+  }
+  .inner {
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    padding: 8px 12px 0;
+  }
+  .logo {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    font-size: 20px;
+  }
+  .brand h1 {
+    font-size: 17px;
+  }
+  .clock {
+    gap: 6px;
+  }
+  .time {
+    font-size: 20px;
+  }
+  .date {
+    font-size: 12px;
+  }
+  .state {
+    order: 1;
+    display: flex;
+    gap: 16px;
+    width: 100%;
+    padding-bottom: 4px;
+  }
+  .tabs {
+    order: 2;
+    width: 100%;
+    gap: 0;
+  }
+  .tabs a {
+    flex: 1;
+    flex-direction: column;
+    gap: 0;
+    padding: 6px 0;
+    border-radius: 10px 10px 0 0;
+    font-size: 11px;
+  }
+  /* 開いているタブを、下の画面とつなげて見せる */
+  .tabs a[aria-current='page'] {
+    background: var(--surface);
+  }
+  .content {
+    padding: 12px;
+  }
+}
+@media (max-width: 379px) {
+  .brand h1 {
+    position: absolute;
+    clip-path: inset(50%);
+  }
 }
 </style>

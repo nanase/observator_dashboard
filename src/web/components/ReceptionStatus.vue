@@ -13,6 +13,8 @@ const now = useNow();
 const age = computed(() => now.value - props.lastSeenAt);
 const state = computed(() => freshness(age.value));
 const stale = computed(() => age.value > STALE_SECONDS);
+
+const ICONS = { ok: 'check-circle', warn: 'schedule', bad: 'cloud-off' } as const;
 </script>
 
 <template>
@@ -22,13 +24,8 @@ const stale = computed(() => age.value > STALE_SECONDS);
     :class="['reception', { stale, 'icon-only': variant === 'icon' }]"
   >
     <template #trigger>
-      <template v-if="variant === 'icon'">
-        <component :is="icons.warning" class="warn-icon" />
-      </template>
-      <template v-else>
-        <i class="dot" :class="state === 'ok' ? '' : state" aria-hidden="true"></i>
-        <span>{{ formatAgo(age) }}</span>
-      </template>
+      <component :is="icons[ICONS[state]]" class="mark" :class="state" />
+      <span v-if="variant !== 'icon'">{{ formatAgo(age) }}</span>
     </template>
     <template v-if="stale">
       <strong class="title">{{ formatAgo(age) }}から受信がありません</strong>
@@ -46,15 +43,29 @@ const stale = computed(() => age.value > STALE_SECONDS);
 }
 .reception.stale {
   color: var(--error);
-  font-weight: 500;
+  font-weight: 600;
 }
-.warn-icon {
-  font-size: 20px;
+.reception :deep(.popover-trigger) {
+  gap: 4px;
+}
+.mark {
+  font-size: 18px;
+}
+.mark.ok {
+  color: var(--dot-ok);
+}
+.mark.warn {
+  color: var(--dot-warn);
+}
+.mark.bad {
   color: var(--error);
+}
+.icon-only .mark {
+  font-size: 20px;
 }
 .title {
   display: block;
-  font-weight: 500;
+  font-weight: 600;
   margin-bottom: 2px;
 }
 </style>

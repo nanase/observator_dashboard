@@ -1,62 +1,39 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import DeviceCard from '../components/DeviceCard.vue';
+import DeviceRow from '../components/DeviceRow.vue';
+import TimeAxis from '../components/TimeAxis.vue';
 import { CARD_METRICS, useCardMetric } from '../composables/useCardMetric';
 import { useNow } from '../composables/useNow';
 import { useObservations } from '../composables/useObservations';
 import { deviceColors } from '../lib/colors';
-import { formatNumber } from '../lib/format';
+import { startOfJstDay } from '../lib/format';
 import { icons } from '../lib/icons';
-import { BATTERY_LOW, co2Level, STALE_SECONDS, temperatureRangeState } from '../lib/status';
 
 const { latest, shownDevices, recentByDevice } = useObservations();
 const now = useNow();
 const cardMetric = useCardMetric();
 
 const colors = computed(() => deviceColors(latest.value?.devices ?? []));
-const nameOf = (d: { name: string | null; address: string }) => d.name ?? d.address;
 
-// 注意が要るものだけを上に並べる。受信の途絶はカードの経過時間から確かめる
-const alerts = computed(() => {
-  const out: { key: string; text: string; icon: keyof typeof icons }[] = [];
-  for (const d of shownDevices.value) {
-    const r = d.lastReading;
-    if (!r || now.value - d.lastSeenAt > STALE_SECONDS) continue;
-    if (r.co2 != null && co2Level(r.co2).level !== 'good') {
-      out.push({
-        key: `co2-${d.id}`,
-        icon: 'co2',
-        text: `${nameOf(d)}の CO2 ${r.co2} ppm（${co2Level(r.co2).label}）`,
-      });
-    }
-    const range = temperatureRangeState(r.temperature, d.temperatureMin, d.temperatureMax);
-    if (range === 'above' || range === 'below') {
-      out.push({
-        key: `range-${d.id}`,
-        icon: 'thermometer',
-        text: `${nameOf(d)}が適正範囲より${range === 'above' ? '高い' : '低い'}（${formatNumber(r.temperature, 1)}℃）`,
-      });
-    }
-    if (r.battery != null && r.battery < BATTERY_LOW) {
-      out.push({ key: `bat-${d.id}`, icon: 'battery-alert', text: `${nameOf(d)}の電池 ${r.battery}%` });
-    }
-  }
-  return out;
-});
+// グラフを毎秒描き直さないよう、右端は分の単位で動かす
+const minute = computed(() => Math.ceil(now.value / 60) * 60);
+const dayStart = computed(() => startOfJstDay(now.value));
+const window24h = computed(() => ({
+  from: minute.value - 86400,
+  to: minute.value,
+  dayStart: dayStart.value,
+}));
 </script>
 
 <template>
   <div class="dashboard">
     <div class="toolbar">
-      <div class="alerts">
-        <RouterLink v-if="latest && latest.pendingCount > 0" to="/devices" class="chip warn">
-          <component :is="icons['how-to-reg']" />承認待ちのデバイスが {{ latest.pendingCount }} 台あります
-        </RouterLink>
-        <span v-for="a in alerts" :key="a.key" class="chip warn"><component :is="icons[a.icon]" />{{ a.text }}</span>
-      </div>
+      <RouterLink v-if="latest && latest.pendingCount > 0" to="/devices" class="pending">
+        <component :is="icons['how-to-reg']" />承認待ちのデバイスが {{ latest.pendingCount }} 台あります
+      </RouterLink>
       <div v-if="shownDevices.length" class="metric">
-        <span class="fl">グラフ</span>
-        <div class="seg" role="group" aria-label="カードのグラフに出す指標">
+        <span class="metric-label">グラフ</span>
+        <div class="segments" role="group" aria-label="グラフに出す指標">
           <button
             v-for="m in CARD_METRICS"
             :key="m.key"
@@ -64,7 +41,7 @@ const alerts = computed(() => {
             :aria-pressed="cardMetric === m.key"
             @click="cardMetric = m.key"
           >
-            {{ m.label }}
+            <component :is="icons[m.icon]" />{{ m.label }}
           </button>
         </div>
       </div>
@@ -74,42 +51,64 @@ const alerts = computed(() => {
       表示するデバイスがありません。<RouterLink to="/devices">デバイス</RouterLink>の画面で承認してください。
     </p>
 
-    <div class="cards">
-      <DeviceCard
-        v-for="d in shownDevices"
-        :key="d.id"
-        :device="d"
-        :recent="recentByDevice.get(d.id)"
-        :color="colors.get(d.id) ?? 'var(--s1)'"
-        :metric="cardMetric"
-      />
-    </div>
+    <template v-if="shownDevices.length">
+      <div class="rooms">
+        <!-- 行の側にも読み上げ用の項目名があるので、見出しは読み上げない -->
+        <div class="heads" aria-hidden="true">
+          <span><component :is="icons.room" />部屋</span>
+          <span><component :is="icons.thermometer" />温度</span>
+          <span><component :is="icons['swap-vert']" />最高・最低</span>
+          <span><component :is="icons.humidity" />湿度</span>
+          <TimeAxis v-bind="window24h" class="axis" />
+          <div class="derived">
+            <span><component :is="icons['dew-point']" />露点</span>
+            <span><component :is="icons['water-drop']" />絶対湿度</span>
+            <span><component :is="icons['mood-neutral']" />不快指数</span>
+          </div>
+          <span class="end"><component :is="icons.sensors" />受信</span>
+        </div>
+        <DeviceRow
+          v-for="d in shownDevices"
+          :key="d.id"
+          :device="d"
+          :recent="recentByDevice.get(d.id)"
+          :color="colors.get(d.id) ?? 'var(--s1)'"
+          :metric="cardMetric"
+          :window="window24h"
+        />
+      </div>
 
-    <div v-if="shownDevices.length" class="legend">
-      <span><i class="dot"></i>3 分以内に受信</span>
-      <span><i class="dot warn"></i>5 分以内</span>
-      <span><i class="dot bad"></i>5 分以上（途絶）</span>
-      <span>経過時間を押すと受信時刻が出ます。↑↓ は今日の最高と最低</span>
-    </div>
+      <div class="legend">
+        <span><i class="ok"></i>3 分以内に受信</span>
+        <span><i class="warn"></i>5 分以内</span>
+        <span><i class="bad"></i>5 分以上（途絶）</span>
+      </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.dashboard {
-  display: grid;
-  gap: 16px;
-}
 .toolbar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
+  gap: 12px;
 }
-.alerts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 14px 8px 10px;
+  border-radius: 10px;
+  background: var(--warn-container);
+  color: var(--on-warn-container);
+  font-weight: 600;
+  text-decoration: none;
+}
+.pending:hover {
+  text-decoration: underline;
+}
+.pending svg {
+  font-size: 20px;
 }
 .metric {
   display: flex;
@@ -117,58 +116,164 @@ const alerts = computed(() => {
   gap: 10px;
   margin-left: auto;
 }
-.fl {
-  font-size: 12px;
+.metric-label {
+  font-size: 13px;
   color: var(--on-surface-variant);
 }
-.seg {
-  display: inline-flex;
-  border: 1px solid var(--outline);
-  border-radius: 18px;
-  overflow: hidden;
+.segments {
+  display: flex;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--segment);
 }
-.seg button {
-  min-height: 32px;
-  padding: 0 14px;
+.segments button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 13px;
   border: 0;
+  border-radius: 9px;
   background: transparent;
-  cursor: pointer;
+  color: var(--on-surface-variant);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   white-space: nowrap;
+  cursor: pointer;
 }
-.seg button + button {
-  border-left: 1px solid var(--outline);
-}
-.seg button:hover {
+.segments button:hover {
   background: var(--state-hover);
 }
-.seg button[aria-pressed='true'] {
-  background: var(--secondary-container);
-  color: var(--on-secondary-container);
+.segments button[aria-pressed='true'] {
+  background: var(--segment-current);
+  color: var(--segment-current-fg);
+  box-shadow: var(--segment-shadow);
 }
-.cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 296px), 1fr));
-  gap: 16px;
+.segments svg {
+  font-size: 18px;
 }
+.empty {
+  margin-top: 16px;
+  color: var(--on-surface-variant);
+}
+
 .legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
+  gap: 4px 18px;
+  margin-top: 14px;
+  font-size: 13px;
   color: var(--on-surface-variant);
-  font-size: 12px;
 }
 .legend span {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
-.legend .dot {
-  width: 8px;
-  height: 8px;
+.legend i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
 }
-.empty {
-  color: var(--on-surface-variant);
+.legend .ok {
+  background: var(--dot-ok);
+}
+.legend .warn {
+  background: var(--dot-warn);
+}
+.legend .bad {
+  background: var(--dot-bad);
+}
+
+@media (min-width: 1100px) {
+  .rooms {
+    --cols: 158px 118px 96px 72px minmax(0, 1fr) 262px 128px;
+    --col-gap: 14px;
+    --derived-cols: 62px 80px 1fr;
+    --temperature-size: 42px;
+    margin-top: 10px;
+  }
+  .heads {
+    display: grid;
+    grid-template-columns: var(--cols);
+    column-gap: var(--col-gap);
+    align-items: end;
+    padding-top: 6px;
+    border-bottom: 2px solid var(--rule);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--on-surface-variant);
+  }
+  .heads > span:not(.axis),
+  .derived > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding-bottom: 6px;
+    white-space: nowrap;
+  }
+  .derived {
+    display: grid;
+    grid-template-columns: var(--derived-cols);
+    gap: 6px;
+  }
+  .derived > span {
+    gap: 2px;
+  }
+  .heads .end {
+    justify-self: end;
+  }
+  .heads svg {
+    font-size: 18px;
+  }
+}
+/* グラフの幅を残すため、ほかの列を詰める */
+@media (min-width: 1100px) and (max-width: 1219px) {
+  .rooms {
+    --cols: 150px 100px 94px 60px minmax(0, 1fr) 246px 124px;
+    --col-gap: 11px;
+    --derived-cols: 58px 78px 1fr;
+    --temperature-size: 36px;
+  }
+}
+@media (max-width: 1099px) {
+  .toolbar {
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .pending {
+    padding: 6px 10px 6px 8px;
+    font-size: 13px;
+  }
+  .heads {
+    display: none;
+  }
+}
+@media (min-width: 720px) and (max-width: 1099px) {
+  .rooms {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 36px;
+  }
+  /* CO2 の段がある部屋は 2 部屋分の高さになる */
+  .rooms > :deep(.tall) {
+    grid-row: span 2;
+  }
+}
+@media (max-width: 719px) {
+  .metric {
+    width: 100%;
+  }
+  .metric-label {
+    display: none;
+  }
+  .segments {
+    width: 100%;
+  }
+  .segments button {
+    flex: 1;
+    padding: 9px 4px;
+  }
 }
 </style>
