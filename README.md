@@ -28,6 +28,7 @@ bun run dev
 | `bun run typecheck`         | 型を検査する                                    |
 | `bun run cf-typegen`        | `wrangler.jsonc` を変えたあとに型定義を作り直す |
 | `bun run deploy`            | ビルドしてデプロイする                          |
+| `bun run deploy:mcp`        | MCP の Worker をデプロイする                    |
 | `bun run db:migrate:remote` | 本番の D1 にマイグレーションを適用する          |
 
 ## 初回デプロイ
@@ -103,3 +104,55 @@ curl -X POST https://observator.nanase.cc/api/ingest \
 
 - 確認に使ったアドレスはデバイス一覧に残る
   - 実機のセントラルが送り始めたら、画面から無視に切り替える
+
+## Claude から観測値を読む
+
+Claude のカスタムコネクタ向けに、観測値を読むだけの MCP サーバーを別の Worker として置く。使えるツールと設計は [DESIGN.md](DESIGN.md#claude-からの参照) にまとめてある。本体のデプロイを済ませてから進める。
+
+### 1. ホスト名を決める
+
+`wrangler.mcp.jsonc` の `routes` にあるホスト名を使う。変えるときはここだけを書き換え、以下の `observator-mcp.nanase.cc` を読み替える。
+
+- このホスト名には、Access の Self-hosted アプリケーションを被せない
+  - Claude のサーバーがログイン画面で止まり、接続できなくなる
+
+### 2. Access にログイン用のアプリケーションを作る
+
+1. Access → Applications で SaaS application を追加し、認証方式に OIDC を選ぶ
+   - Redirect URL は `https://observator-mcp.nanase.cc/callback`
+   - Scopes は `openid` と `email`
+   - ログイン方法は Google だけを選び、Apply instant authentication を有効にする
+2. ポリシーは Allow を 1 つ付け、Include に自分のメールアドレスを入れる
+3. Client ID と Client secret を控える
+   - Client secret は作成時にしか表示されない
+
+### 3. デプロイして Secret を設定する
+
+```sh
+bun run deploy:mcp
+bunx wrangler secret put ACCESS_TEAM_DOMAIN --config wrangler.mcp.jsonc     # <team>.cloudflareaccess.com
+bunx wrangler secret put ACCESS_CLIENT_ID --config wrangler.mcp.jsonc       # 手順 2 の Client ID
+bunx wrangler secret put ACCESS_CLIENT_SECRET --config wrangler.mcp.jsonc   # 手順 2 の Client secret
+bunx wrangler secret put OWNER_EMAIL --config wrangler.mcp.jsonc            # 手順 2 で許可したメールアドレス
+```
+
+- 初回のデプロイで KV が自動で作られ、`id` が `wrangler.mcp.jsonc` に書き込まれる。この差分はコミットする
+- Secret がそろうまでは、誰も接続できない
+
+次のコマンドが 401 を返せば、入口は動いている。
+
+```sh
+curl -i -X POST https://observator-mcp.nanase.cc/mcp
+```
+
+### 4. Claude につなぐ
+
+1. Claude の Customize → Connectors で Add custom connector を選ぶ
+   - URL は `https://observator-mcp.nanase.cc/mcp`
+   - Authentication を選ぶ欄があれば Sign in now、OAuth client を選ぶ欄があれば Register automatically にする
+2. Connect を押し、確認画面の接続先が `claude.ai` であることを見て許可する
+3. Google アカウントでログインする
+
+- 接続に失敗したときは `bunx wrangler tail --config wrangler.mcp.jsonc` を開いたまま、もう一度つなぐ
+  - 要求が 1 件も届かないなら、Cloudflare のボット対策が Claude のサーバー（`160.79.104.0/21`）を止めていないか確かめる
+- 使うのをやめるときは、Claude のコネクタを削除し、`bunx wrangler delete --config wrangler.mcp.jsonc` で Worker を消す
