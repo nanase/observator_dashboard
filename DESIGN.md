@@ -5,6 +5,7 @@
 - 観測データの流れを「ブラウザが ESP32 に値を取りに行く」から「ESP32 がクラウドに値を送る」へ逆転させる
 - 蓄積・配信・認証はすべて Cloudflare 上で完結させる
 - 利用者は所有者 1 名で、外部には公開しない
+  - 所有者が使う Claude からの参照だけは、認証つきの別の入口で受ける（[Claude からの参照](#claude-からの参照)）
 
 ## 目次
 
@@ -15,6 +16,7 @@
 - [API](#api)
 - [集計と保持期間](#集計と保持期間)
 - [通知](#通知)
+- [Claude からの参照](#claude-からの参照)
 - [フロントエンド](#フロントエンド)
 - [ESP32 セントラル](#esp32-セントラル)
 - [リポジトリ構成と開発環境](#リポジトリ構成と開発環境)
@@ -42,9 +44,13 @@
   ├─ 静的アセット: Vue 3 SPA（PWA）
   ├─ D1: デバイス・観測値・集計値・通知状態
   └─ Cron Trigger: 集計、古いデータの削除、通知判定 ──▶ Discord Webhook
+
+  observator-mcp.nanase.cc（自前の OAuth で保護、ログインは Cloudflare Access）
+  └─ Worker（MCP）← Claude が参照。同じ D1 を読むだけ
 ```
 
 - Worker・静的アセット・Cron を 1 つの Worker にまとめる
+  - MCP だけは認証の方式が違うので、別の Worker に分ける
 - D1 はこのシステム専用のデータベースを新規に作る
 - `workers.dev` とプレビュー URL は無効にする
   - Access を通らない入口を残さないため
@@ -226,6 +232,49 @@ Discord Webhook へ送る。Webhook の URL は Secret に置く。
   - 停電やネット断のときに通知が一斉に届くのを防ぐため
 - 閾値は画面から変更できるようにする
 
+## Claude からの参照
+
+Claude のカスタムコネクタから観測値を読めるように、MCP サーバーを別の Worker（`observator-mcp`）として置く。
+
+### ツール
+
+| ツール                  | 内容                                                                             |
+| ----------------------- | -------------------------------------------------------------------------------- |
+| `get_latest_readings`   | デバイスの名前と最新の温度・湿度、観測からの経過時間                             |
+| `summarize_temperature` | 期間内の最低・最高温度とその時刻、指定した温度（既定は 7 ℃ と 10 ℃）を超えた時間 |
+
+- 対象は画面と同じく、承認済みで非表示にしていないデバイスだけにする
+- MAC アドレスは D1 からも取り出さない
+- 設定の変更や書き込みのツールは置かない
+  - D1 のバインディングは読み取り専用に絞れないので、`SELECT` 以外の文を拒むラッパーを通し、テストでも確かめる
+
+### 超えた時間の求め方
+
+期間の始まりが保持期間に収まる、最も細かい粒度を使う。集計は D1 の中で済ませ、画面用の点数の上限は当てはめない。
+
+- 1 分粒度では、閾値を超えた行の数がそのまま分数になる
+- 10 分・1 日粒度では、閾値をまたぐバケットの内訳が分からないので、時間を下限と上限の幅で返す
+  - 最低が閾値を超えるバケットは全体を数え、またぐバケットは下限に 1 分、上限に「件数 − 1」分を足す
+- 欠測は前後の値で補わず、測定できた分数と欠測の分数を並べて返す
+
+### 認証
+
+| 段階          | 担当                                                                                             |
+| ------------- | ------------------------------------------------------------------------------------------------ |
+| Claude の接続 | MCP の Worker 自身が OAuth の認可サーバーになる（`@cloudflare/workers-oauth-provider`）          |
+| 本人の確認    | Access for SaaS（OIDC）の Google ログイン。Access のポリシーと Worker の両方で本人のメールに絞る |
+| 呼び出し      | トークンの検証に加え、発行時のメールアドレスを毎回照合する                                       |
+
+- 本体と違い、ホスト名を Access の Self-hosted アプリケーションで覆わない
+  - Claude のサーバーからの要求は Access のログイン画面を通れないため
+- Access の Managed OAuth は使わない
+  - 設定だけで済むが、claude.ai から接続できないという[未解決の報告](https://github.com/anthropics/claude-ai-mcp/issues/410)があるため
+- クライアントの登録は動的登録（DCR）で受け、戻り先が claude.ai のものだけを許す
+  - 新しい仕様が勧める Client ID Metadata Document は、サーバーから claude.ai への取得が拒まれる[報告](https://github.com/anthropics/claude-ai-mcp/issues/650)があるため見送る
+- 接続の前に確認画面を挟み、トークンの送り先を示す
+- 使っている間は接続を保ち、30 日使わなければ切れる
+- クライアントの登録とトークンのハッシュは KV に置く
+
 ## フロントエンド
 
 旧実装（Vuetify）は流用せず、作り直す。見た目と操作の決定は [UI リデザイン設計](docs/superpowers/specs/2026-12-23-ui-redesign-design.md) にまとめる。
@@ -353,11 +402,13 @@ Access のセッションが切れると、API 呼び出しがログイン画面
 .
 ├─ mise.toml            Node と Bun のバージョン固定（Node 26）
 ├─ wrangler.jsonc       Worker・D1・Cron・アセットの設定
+├─ wrangler.mcp.jsonc   MCP の Worker の設定
 ├─ vite.config.ts
 ├─ index.html
 ├─ migrations/          D1 のスキーマ（wrangler d1 migrations）
 ├─ src/
 │  ├─ worker/           Hono の API、Cron ハンドラ、DB アクセス
+│  ├─ mcp/              MCP サーバーと、その OAuth
 │  ├─ web/              Vue のアプリ
 │  └─ shared/           型定義、派生指標の計算式
 └─ test/                Vitest（@cloudflare/vitest-pool-workers）
